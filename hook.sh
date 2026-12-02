@@ -30,13 +30,23 @@ state() { jq -r '.state // empty' "$file" 2>/dev/null; }
 
 # Merges the session's current place and the JSON object $1 into its file.
 update() {
-  local cwd branch old
+  local cwd branch old tmp
   cwd=$(jq -r '.cwd // empty' <<<"$input")
   branch=$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null)
-  old=$(cat "$file" 2>/dev/null || echo '{}')
-  jq -n --argjson old "$old" --argjson new "$1" --arg cwd "$cwd" --arg branch "$branch" \
+  # The file's first JSON object: a file damaged by an older version of this
+  # hook still yields what it recorded, and the write below repairs it.
+  old=$(jq -c . "$file" 2>/dev/null | head -n 1)
+  [ -n "$old" ] || old='{}'
+  # Hooks of one session can run at once; each writes its own temporary file, so
+  # the rename leaves one whole record rather than two writes interleaved.
+  tmp=$(mktemp "$file.XXXXXX") || return
+  if jq -n --argjson old "$old" --argjson new "$1" --arg cwd "$cwd" --arg branch "$branch" \
     --arg tty "$(tty_of_session)" --argjson time "$now" \
-    '$old + {cwd: $cwd, branch: $branch, tty: $tty, time: $time} + $new' >"$file.tmp" && mv "$file.tmp" "$file"
+    '$old + {cwd: $cwd, branch: $branch, tty: $tty, time: $time} + $new' >"$tmp"; then
+    mv "$tmp" "$file"
+  else
+    rm -f "$tmp"
+  fi
 }
 
 case "$1" in
