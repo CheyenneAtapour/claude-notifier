@@ -71,6 +71,8 @@ struct Snapshot: Equatable {
     var tabs: [String: TerminalTab] = [:]
     /// The Terminal tab you are looking at, if Terminal is in front.
     var focused: String?
+    /// Sessions that closed without ending, which can be restored.
+    var closed: [ClosedSession] = []
 }
 
 /// One look at everything: the session files of open Claude sessions, plus one
@@ -81,12 +83,15 @@ func takeSnapshot() -> Snapshot {
     let running = claudeProcesses()
     let files = (try? FileManager.default.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil)) ?? []
     let all: [Session] = files.filter { $0.pathExtension == "json" }.compactMap { url in
-        guard let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        guard let data = try? Data(contentsOf: url), let json = firstJSONObject(data) else { return nil }
         let tty = json["tty"] as? String ?? ""
+        let id = url.deletingPathExtension().lastPathComponent
         guard tty.isEmpty || running[tty] != nil else { return nil }
+        // Terminals are renumbered after a restart: a closed session's file can name a
+        // terminal that now runs another session.
+        if let pid = running[tty]?.pid, let record = claudeSessionRecord(pid: pid), record.id != id { return nil }
         var session = Session(
-            id: url.deletingPathExtension().lastPathComponent,
+            id: id,
             file: url,
             state: json["state"] as? String ?? "done",
             cwd: json["cwd"] as? String ?? "",
@@ -148,7 +153,7 @@ func takeSnapshot() -> Snapshot {
         let a = placed[$0.id]!, b = placed[$1.id]!
         return (a.rank, -a.key, $0.tty, $0.id) < (b.rank, -b.key, $1.tty, $1.id)
     }
-    return Snapshot(sessions: sessions, tabs: tabs, focused: focused)
+    return Snapshot(sessions: sessions, tabs: tabs, focused: focused, closed: closedSessions(running: running))
 }
 
 /// A session's status group and its place in it, kept from poll to poll.
@@ -260,6 +265,66 @@ func claudeSessionRecord(pid: Int) -> (id: String, cwd: String, started: Date?)?
           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let id = json["sessionId"] as? String else { return nil }
     return (id, json["cwd"] as? String ?? "", (json["startedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) })
+}
+
+/// A session that closed without ending, as when the computer restarted: its file
+/// is kept, since only a session's end removes it, but no Claude runs it.
+struct ClosedSession: Identifiable, Equatable {
+    let id: String
+    let file: URL
+    let cwd: String
+    let task: String
+    /// When its conversation last changed.
+    let active: Date
+
+    var folder: String { URL(fileURLWithPath: cwd).lastPathComponent }
+    var path: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return cwd.hasPrefix(home) ? "~" + cwd.dropFirst(home.count) : cwd
+    }
+}
+
+/// Sessions active in the last `within` seconds that closed without ending, most
+/// recent first. Older ones count as abandoned.
+func closedSessions(running: [String: (pid: Int, opened: Date)], within: TimeInterval = 24 * 3600) -> [ClosedSession] {
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser
+    let open = Set(running.values.compactMap { claudeSessionRecord(pid: $0.pid)?.id })
+    let projects = (try? fm.contentsOfDirectory(at: home.appendingPathComponent(".claude/projects"), includingPropertiesForKeys: nil)) ?? []
+    let files = (try? fm.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil)) ?? []
+    return files.filter { $0.pathExtension == "json" }.compactMap { url -> ClosedSession? in
+        let id = url.deletingPathExtension().lastPathComponent
+        guard UUID(uuidString: id) != nil, !open.contains(id),
+              let transcript = projects.map({ $0.appendingPathComponent("\(id).jsonl") })
+                  .first(where: { fm.fileExists(atPath: $0.path) }),
+              let changed = (try? fm.attributesOfItem(atPath: transcript.path))?[.modificationDate] as? Date,
+              Date().timeIntervalSince(changed) < within else { return nil }
+        let json = (try? Data(contentsOf: url)).flatMap { firstJSONObject($0) } ?? [:]
+        let cwd = json["cwd"] as? String ?? ""
+        guard !cwd.isEmpty, fm.fileExists(atPath: cwd) else { return nil }
+        return ClosedSession(id: id, file: url, cwd: cwd, task: json["task"] as? String ?? "", active: changed)
+    }.sorted { $0.active > $1.active }
+}
+
+/// The first JSON object in `data`, so a file with extra bytes after its record still reads.
+func firstJSONObject(_ data: Data) -> [String: Any]? {
+    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { return json }
+    var depth = 0, inString = false, escaped = false
+    for (i, byte) in data.enumerated() {
+        if inString {
+            if escaped { escaped = false } else if byte == 0x5C { escaped = true } else if byte == 0x22 { inString = false }
+            continue
+        }
+        switch byte {
+        case 0x22: inString = true
+        case 0x7B: depth += 1
+        case 0x7D:
+            depth -= 1
+            if depth == 0 { return try? JSONSerialization.jsonObject(with: data.prefix(i + 1)) as? [String: Any] }
+        default: break
+        }
+    }
+    return nil
 }
 
 /// The git branch checked out in `dir`, looked up at most every 30 seconds; empty outside a repository.
@@ -617,6 +682,65 @@ enum Terminal {
         }
     }
 
+    /// Resumes each session: in a Terminal tab sitting at a shell in its directory,
+    /// as macOS leaves the windows it reopens after a restart, else in a new Popcorn
+    /// window there. One tab takes one session.
+    static func restore(_ sessions: [ClosedSession]) {
+        // Each tab's terminal and whether something runs in it besides its shell.
+        let listing = runInBackground("""
+        tell application "Terminal"
+            set out to ""
+            repeat with w in windows
+                repeat with t in tabs of w
+                    set out to out & (tty of t) & (character id 31) & (busy of t) & (character id 30)
+                end repeat
+            end repeat
+            return out
+        end tell
+        """) ?? ""
+        var idle: [String: [String]] = [:]
+        for item in listing.components(separatedBy: record) {
+            let parts = item.components(separatedBy: field)
+            guard parts.count == 2, parts[1] == "false", let dir = shellDirectory(tty: parts[0]) else { continue }
+            idle[dir, default: []].append(parts[0])
+        }
+        for session in sessions {
+            let command = "claude --resume \(session.id)"
+            if let tty = idle[session.cwd]?.first {
+                idle[session.cwd]?.removeFirst()
+                _ = runInBackground("""
+                tell application "Terminal"
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            if tty of t is "\(tty)" then
+                                do script "\(command)" in t
+                                return
+                            end if
+                        end repeat
+                    end repeat
+                end tell
+                """)
+            } else {
+                popcorn(in: session.cwd, running: command)
+                // popcorn-terminal finds its new window by counting them; one at a time.
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+        }
+    }
+
+    /// The working directory of the shell on `tty`, e.g. /dev/ttys003.
+    static func shellDirectory(tty: String) -> String? {
+        let device = tty.replacingOccurrences(of: "/dev/", with: "")
+        let shell = output("/bin/ps", ["-t", device, "-o", "pid=,comm="]).split(separator: "\n").first { line in
+            let name = line.split(separator: " ", maxSplits: 1).last.map(String.init) ?? ""
+            return name.hasSuffix("sh") && !name.hasSuffix("ssh")
+        }
+        guard let pid = shell?.split(separator: " ").first.flatMap({ Int($0) }) else { return nil }
+        let cwd = output("/usr/sbin/lsof", ["-a", "-p", "\(pid)", "-d", "cwd", "-Fn"])
+            .split(separator: "\n").first { $0.hasPrefix("n") }.map { String($0.dropFirst()) }
+        return cwd?.isEmpty == false ? cwd : nil
+    }
+
     /// Opens a Popcorn Terminal window (a random theme) in `dir`, running
     /// `command` there if given, else a plain shell.
     static func popcorn(in dir: String, running command: String? = nil) {
@@ -768,6 +892,8 @@ final class DashboardModel: ObservableObject {
     @Published var detail = ""
     /// The session you asked to close, awaiting your confirmation.
     @Published var closing: Session?
+    /// Sessions that closed without ending, as when the computer restarted.
+    @Published var closed: [ClosedSession] = []
     /// Your labels for sessions, by session id; shown on the dashboard only.
     @Published var labels: [String: SessionLabel] = DashboardModel.loadLabels()
     /// Whether the dashboard is open, so polls update it.
@@ -822,6 +948,7 @@ final class DashboardModel: ObservableObject {
             carryLabels()
         }
         if tabs != snapshot.tabs { tabs = snapshot.tabs }
+        if closed != snapshot.closed { closed = snapshot.closed }
         if let selected, let now = sessions.first(where: { $0.id == selected.id }), now != selected { self.selected = now }
     }
 
@@ -1088,6 +1215,79 @@ struct DetailView: View {
     }
 }
 
+/// Resumes sessions that closed without ending: each in a reopened Terminal window
+/// at a shell in its directory, else in a new Popcorn window. Forget drops one
+/// from the list without resuming it; its conversation is kept.
+struct RestoreView: View {
+    @ObservedObject var model: DashboardModel
+    @Binding var isPresented: Bool
+    @State private var chosen: Set<String>
+
+    init(model: DashboardModel, isPresented: Binding<Bool>) {
+        self.model = model
+        _isPresented = isPresented
+        _chosen = State(initialValue: Set(model.closed.map(\.id)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Restore closed sessions").font(.title3.bold())
+            Text("These sessions were active in the last day and closed without ending, as when the computer restarts.")
+                .font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(model.closed) { session in
+                        HStack(alignment: .top) {
+                            Toggle(isOn: Binding(get: { chosen.contains(session.id) },
+                                                 set: { if $0 { chosen.insert(session.id) } else { chosen.remove(session.id) } })) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    if let label = model.labels[session.id]?.text, !label.isEmpty {
+                                        Text(label).font(.headline)
+                                        Text(session.path).font(.caption)
+                                    } else {
+                                        Text("\(session.folder) · \(session.path)").font(.headline)
+                                    }
+                                    if !session.task.isEmpty {
+                                        Text(session.task).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+                                    }
+                                    Text("Active \(RelativeDateTimeFormatter().localizedString(for: session.active, relativeTo: Date()))")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button("Forget") { forget(session) }.controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 360)
+            HStack {
+                Spacer()
+                Button("Cancel") { isPresented = false }.keyboardShortcut(.cancelAction)
+                Button("Restore \(chosen.count)", action: restore)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(chosen.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+    }
+
+    func forget(_ session: ClosedSession) {
+        try? FileManager.default.removeItem(at: session.file)
+        chosen.remove(session.id)
+        model.closed.removeAll { $0.id == session.id }
+        if model.closed.isEmpty { isPresented = false }
+    }
+
+    func restore() {
+        let sessions = model.closed.filter { chosen.contains($0.id) }
+        model.closed.removeAll { chosen.contains($0.id) }
+        isPresented = false
+        DispatchQueue.global().async { Terminal.restore(sessions) }
+    }
+}
+
 /// Starts Claude in a new Popcorn window: in a directory you choose (or create),
 /// with fresh context or a copy of an open session's.
 struct NewSessionView: View {
@@ -1191,6 +1391,7 @@ struct DashboardView: View {
     }
 
     @State private var creating = false
+    @State private var restoring = false
 
     @ViewBuilder var content: some View {
         if let session = model.selected {
@@ -1201,6 +1402,13 @@ struct DashboardView: View {
                 HStack {
                     Text("\(model.sessions.count) Claude sessions").font(.headline)
                     Spacer()
+                    if !model.closed.isEmpty {
+                        Button { restoring = true } label: {
+                            Label("Restore \(model.closed.count) closed session\(model.closed.count == 1 ? "" : "s")…",
+                                  systemImage: "arrow.counterclockwise")
+                        }
+                        .help("Sessions that closed without ending in the last day, as when the computer restarted")
+                    }
                     Button { creating = true } label: { Label("New Claude session…", systemImage: "plus") }
                 }
                 .padding(.horizontal, GridLayout.spacing)
@@ -1208,6 +1416,7 @@ struct DashboardView: View {
                 grid
             }
             .sheet(isPresented: $creating) { NewSessionView(model: model, isPresented: $creating) }
+            .sheet(isPresented: $restoring) { RestoreView(model: model, isPresented: $restoring) }
         }
     }
 
@@ -1543,7 +1752,7 @@ final class Notifier: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         guard let url = session.file, let data = try? Data(contentsOf: url),
               var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         json["state"] = "idle"
-        if let out = try? JSONSerialization.data(withJSONObject: json) { try? out.write(to: url) }
+        if let out = try? JSONSerialization.data(withJSONObject: json) { try? out.write(to: url, options: .atomic) }
         // Show it now rather than at the next poll.
         if let i = snapshot.sessions.firstIndex(where: { $0.id == session.id }) {
             snapshot.sessions[i].state = "idle"

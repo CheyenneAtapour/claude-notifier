@@ -91,6 +91,18 @@ From here you can:
   to reopen it. A window with other tabs, or still running something else, stays
   open. Cards have **Close…** too.
 
+## Restore sessions after a restart
+
+A session closed by a restart or crash never reports its end, so the notifier
+keeps its record. When any such session was active in the last day, the
+dashboard shows **Restore N closed sessions…** at the top right. It lists them
+with their directory and last prompt, all ticked:
+
+- **Restore** runs `claude --resume <session-id>` for each ticked session. It
+  uses a Terminal tab that macOS reopened, sitting at a shell in the session's
+  directory, when there is one; otherwise it opens a new Popcorn window there.
+- **Forget** drops a session from the list. Its conversation is kept.
+
 ## Start a session with another session's context
 
 You can start a new Claude session that begins with a copy of a running
