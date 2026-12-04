@@ -210,6 +210,12 @@ your Mac, so:
   networks you trust; [Tailscale](https://tailscale.com) encrypts it, and also
   reaches the Mac when you are away from home.
 
+**Away from home.** Install [Tailscale](https://tailscale.com) on the Mac and the
+phone and sign in to the same account on both. The Mac's Tailscale address
+(`http://100.x.x.x:7878`) is then listed first under **Phone Access**, and
+phone notifications link to it; it works on any network, home Wi-Fi included, so
+make it the one on your home screen.
+
 The Mac has to be awake (a locked screen is fine). The setting, port (7878) and
 code are in `~/.claude/notifier/remote.json`.
 

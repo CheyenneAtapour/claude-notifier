@@ -1929,7 +1929,11 @@ final class RemoteServer {
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
             let ip = String(cString: host)
-            if RemoteServer.isPrivate(ip) { found.append("http://\(ip):\(config.port)") }
+            guard RemoteServer.isPrivate(ip) else { continue }
+            // A Tailscale address (100.64–127.x) goes first: it works away from home too.
+            let parts = ip.split(separator: ".").compactMap { Int($0) }
+            let tailscale = parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
+            found.insert("http://\(ip):\(config.port)", at: tailscale ? 0 : found.count)
         }
         return found
     }
