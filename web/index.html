@@ -45,9 +45,14 @@
   .count.done { color: var(--done); } .count.input { color: var(--input); }
   #banner { margin: 0 12px 6px; padding: 6px 10px; border-radius: 8px; background: var(--done); color: #fff; font-size: 13px; }
 
-  main { flex: 1; overflow-y: auto; padding: 4px 12px 8px; }
+  /* As many columns as fit at 280px or more: one on a folded or upright phone,
+     two or more unfolded or on its side. The rows share the screen's height, as
+     on the Mac, down to 230px each; below that the page scrolls. */
+  main { flex: 1; overflow-y: auto; padding: 4px 12px 8px; display: grid; gap: 8px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+    grid-auto-rows: minmax(230px, 1fr); }
   .card { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
-    padding: 9px 10px; margin-bottom: 8px; }
+    padding: 9px 10px; display: flex; flex-direction: column; min-width: 0; }
   .card.selected { outline: 2px solid var(--focus); outline-offset: 1px; }
   .card[data-state=input] { border-color: color-mix(in srgb, var(--input) 55%, var(--line)); }
   .card[data-state=done] { border-color: color-mix(in srgb, var(--done) 55%, var(--line)); }
@@ -71,7 +76,9 @@
   .estimate { color: var(--muted); font-size: 12px; }
   .screen { margin-top: 6px; border-radius: 8px; padding: 6px 8px; overflow: hidden; white-space: pre;
     font: 10.5px/1.3 ui-monospace, Menlo, monospace; }
-  .card .screen { max-height: 7.2em; display: flex; flex-direction: column; justify-content: flex-end; }
+  /* The terminal takes the card's spare height, showing as many of its last lines as fit. */
+  .card .screen { flex: 1; min-height: 4em; display: flex; flex-direction: column; justify-content: flex-end; }
+  .empty { grid-column: 1 / -1; }
   .empty { color: var(--muted); text-align: center; margin-top: 40px; }
 
   footer { padding: 6px 12px 8px; font-size: 11.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px;
@@ -134,6 +141,7 @@
   <header>
     <h1>✳︎ Claude <span id="counts"></span></h1>
     <a id="subscribe" class="hidden" href="#">🔔 Subscribe in ntfy</a>
+    <button class="phone-full hidden" title="Hide the browser's bars and the phone's status bar">⤢</button>
     <button id="new-button">+ New</button>
   </header>
   <div id="banner" class="hidden"></div>
@@ -168,6 +176,7 @@
       <button id="d-close" class="danger">Close…</button>
       <button id="d-transcript">Transcript <kbd>T</kbd></button>
       <button id="d-full">⛶ Full screen <kbd>Alt</kbd><kbd>G</kbd></button>
+      <button class="phone-full hidden" title="Hide the browser's bars and the phone's status bar">⤢ Phone full screen</button>
     </div>
     <form class="send" id="send-form">
       <textarea id="prompt" rows="1" placeholder="Type a prompt, ↵ to send" autocapitalize="sentences"></textarea>
@@ -287,6 +296,28 @@ function setFull(on) {
   syncHistory();
 }
 
+// Phone full screen: the browser's own, hiding its address bar and the phone's
+// status bar, for the whole page until you leave it (the button again, Back, or
+// a swipe from the edge). Browsers without it (Safari on iPhone) hide the buttons.
+function setPhoneFull(on) {
+  const request = on ? document.documentElement.requestFullscreen?.({ navigationUI: "hide" })
+    : document.fullscreenElement ? document.exitFullscreen() : null;
+  request?.catch((error) => flash(`Full screen isn't available: ${error.message}`, true));
+}
+function syncPhoneFull() {
+  const on = !!document.fullscreenElement;
+  for (const b of document.querySelectorAll(".phone-full")) {
+    b.classList.toggle("hidden", !document.fullscreenEnabled);
+    b.classList.toggle("on", on);
+    b.textContent = b.closest(".actions") ? (on ? "⤡ Leave phone full screen" : "⤢ Phone full screen") : (on ? "⤡" : "⤢");
+  }
+}
+for (const b of document.querySelectorAll(".phone-full")) {
+  b.addEventListener("click", () => setPhoneFull(!document.fullscreenElement));
+}
+document.addEventListener("fullscreenchange", syncPhoneFull);
+syncPhoneFull();
+
 // The phone's Back steps out one level, as Esc does: a dialog, then full screen,
 // then the session, back to the list. Each level open has its own history entry.
 let pushed = 0;     // entries this page has added
@@ -393,7 +424,7 @@ function card(s, i) {
     const screen = el("div", "screen");
     screen.style.background = s.background;
     screen.style.color = s.foreground;
-    screen.append(el("div", "", s.preview.split("\n").slice(-6).join("\n")));
+    screen.append(el("div", "", s.preview));
     c.append(screen);
   }
   c.addEventListener("click", () => { selectedId = s.id; open(s.id); });

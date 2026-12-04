@@ -163,8 +163,13 @@ you turn it on.
    phone stays signed in. In Chrome, **⋮ → Add to Home screen** gives it an icon.
 
 The phone shows each session's status, label, task, rough ETA and the last lines
-of its screen, live, with needs-you and done sessions first, as on the Mac. Open
-one for its scrollback and a prompt box. It works from a hardware keyboard:
+of its screen, live, with needs-you and done sessions first, as on the Mac. The
+sessions form a grid that fills the screen: one column on a folded or upright
+phone, two or more on an unfolded foldable, a phone on its side or a tablet.
+**⤢** (in the list's header, and **⤢ Phone full screen** in a session) hides
+Chrome's bars and the phone's status bar until you tap it again or swipe Back.
+Open a session for its scrollback and a prompt box. It works from a hardware
+keyboard:
 
 | Key | In the list | In a session |
 | --- | --- | --- |
