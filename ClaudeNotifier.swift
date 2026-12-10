@@ -41,6 +41,8 @@ struct Session: Identifiable, Equatable {
     let time: Date
     /// Background shells still running after its reply, as Claude Code's footer counts them.
     var shells = 0
+    /// Background agents its reply is waiting on, as Claude Code's spinner line counts them.
+    var agents = 0
     /// When its Claude process started.
     var opened: Date?
     /// Whether `id` is a Claude Code session id, so the session can be resumed or copied.
@@ -121,7 +123,7 @@ func takeSnapshot() -> Snapshot {
     }
     // What the screens show that no hook reports: a question or permission prompt
     // (such as the ones Claude asks while starting up) needs you; background shells
-    // still running after a reply mean it is still working.
+    // or agents still running after a reply mean it is still working.
     let (tabs, focused) = Terminal.read(screensOf: Set(running.keys))
     for i in sessions.indices {
         guard let contents = tabs[sessions[i].tty]?.contents else { continue }
@@ -129,8 +131,9 @@ func takeSnapshot() -> Snapshot {
         if signal.asking && sessions[i].state != "input" {
             sessions[i].state = "input"
             if sessions[i].message.isEmpty { sessions[i].message = "is asking you something" }
-        } else if signal.shells > 0 && (sessions[i].state == "done" || sessions[i].state == "idle") {
+        } else if signal.shells + signal.agents > 0 && (sessions[i].state == "done" || sessions[i].state == "idle") {
             sessions[i].shells = signal.shells
+            sessions[i].agents = signal.agents
             sessions[i].state = "working"
         }
     }
@@ -359,6 +362,9 @@ func estimate(_ session: Session) -> String {
     case "idle": return session.file == nil ? "No activity since the notifier started" : "Idle"
     default: break
     }
+    if session.agents > 0 {
+        return "Reply finished · \(session.agents) background agent\(session.agents == 1 ? "" : "s") running"
+    }
     if session.shells > 0 {
         return "Reply finished · \(session.shells) background shell\(session.shells == 1 ? "" : "s") running"
     }
@@ -457,19 +463,27 @@ enum Terminal {
     }
 
     static let shellCount = try! NSRegularExpression(pattern: "(\\d+) shells?\\b")
+    // Only the spinner line itself, not text that quotes it.
+    static let agentCount = try! NSRegularExpression(
+        pattern: "^\\s*[✻✽✶✳✢·*]\\s+Waiting for (\\d+) background agents? to finish\\s*$", options: .anchorsMatchLines)
     static let choice = try! NSRegularExpression(pattern: "^\\s*[❯>] \\d+\\.", options: .anchorsMatchLines)
     static let hints = ["Enter to confirm", "Enter to select", "Esc to cancel", "Esc to exit"]
 
     /// From the bottom of a screen: whether Claude Code is showing a question or
     /// permission prompt, and how many background shells its footer says are
-    /// still running ("· 1 shell", "· 2 shells still running").
-    static func signals(_ contents: String) -> (asking: Bool, shells: Int) {
+    /// still running ("· 1 shell", "· 2 shells still running"), and how many
+    /// background agents the finished reply waits on ("Waiting for 1 background
+    /// agent to finish", above the input box and a list of the agents).
+    static func signals(_ contents: String) -> (asking: Bool, shells: Int, agents: Int) {
         let lines = contents.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         // The status lines are at the bottom of the screen.
         let bottom = lines.suffix(6).joined(separator: "\n")
         let found = shellCount.matches(in: bottom, range: NSRange(bottom.startIndex..., in: bottom))
             .compactMap { Range($0.range(at: 1), in: bottom).flatMap { Int(bottom[$0]) } }
-        return (asking(Array(lines.suffix(12)), hints: hints, choice: choice), found.max() ?? 0)
+        let tail = lines.suffix(30).joined(separator: "\n")
+        let agents = agentCount.matches(in: tail, range: NSRange(tail.startIndex..., in: tail))
+            .compactMap { Range($0.range(at: 1), in: tail).flatMap { Int(tail[$0]) } }
+        return (asking(Array(lines.suffix(12)), hints: hints, choice: choice), found.max() ?? 0, agents.last ?? 0)
     }
 
     /// Whether the bottom `lines` of a screen show a question or permission

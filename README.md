@@ -51,7 +51,8 @@ while it stays, so cards don't swap as you prompt them:
 What a session's screen shows counts too, for things no hook reports: a question
 or permission prompt in place of Claude's input box (such as the ones Claude asks
 while starting up) shows as **Needs you**, and a finished session whose footer
-says background shells are still running shows as **Working**. A session never
+says background shells are still running, or that is waiting for background
+agents to finish, shows as **Working**. A session never
 prompted is ordered by when it was opened.
 
 Each card shows the session's task (your last prompt), directory and branch, how
