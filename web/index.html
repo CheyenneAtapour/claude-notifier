@@ -89,6 +89,11 @@
     font-size: 11px; margin-top: 2px; }
   .actions { display: flex; gap: 6px; flex-wrap: wrap; }
   .send { display: flex; gap: 6px; align-items: flex-end; }
+  /* Claude's options, to tap on a phone without Alt keys. */
+  #d-choices { display: flex; gap: 6px; flex-wrap: wrap; }
+  #d-choices:empty { display: none; }
+  #d-choices button { text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.full #d-choices { padding: 6px 8px 0; background: var(--bg); border-top: 1px solid var(--line); }
   .send textarea { resize: none; min-height: 40px; max-height: 120px; }
 
   /* Full screen: the terminal and the prompt bar, nothing else. */
@@ -178,6 +183,7 @@
       <button id="d-full">⛶ Full screen <kbd>Alt</kbd><kbd>G</kbd></button>
       <button class="phone-full hidden" title="Hide the browser's bars and the phone's status bar">⤢ Phone full screen</button>
     </div>
+    <div id="d-choices"></div>
     <form class="send" id="send-form">
       <textarea id="prompt" rows="1" placeholder="Type a prompt, ↵ to send" autocapitalize="sentences"></textarea>
       <button class="primary" type="submit">Send</button>
@@ -466,6 +472,21 @@ function renderDetail() {
   screen.style.background = s.background;
   screen.style.color = s.foreground;
   if (!screen.textContent) screen.textContent = s.preview;
+  renderChoices(s);
+}
+
+// One button per option of a menu Claude shows; tapping picks it, like Alt and its key.
+function renderChoices(s) {
+  const choices = s.choices || [];
+  const box = $("d-choices");
+  if (box.dataset.key === JSON.stringify(choices)) return;
+  box.dataset.key = JSON.stringify(choices);
+  box.replaceChildren(...choices.map((text, i) => {
+    const b = el("button", "", `${i + 1}. ${text}`);
+    b.title = text;
+    b.addEventListener("click", () => choose(i + 1, undefined, openId));
+    return b;
+  }));
 }
 
 // The transcript: your last prompts and Claude's whole replies, which reach back

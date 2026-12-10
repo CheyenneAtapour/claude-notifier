@@ -1945,6 +1945,7 @@ final class RemoteServer {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let list: [[String: Any]] = sessions.map { session in
             let tab = tabs[session.tty]
+            let menu = Terminal.menu(in: tab?.contents ?? "")
             return [
                 "id": session.id,
                 "state": session.state,
@@ -1962,7 +1963,9 @@ final class RemoteServer {
                 "foreground": hex(tab?.foreground) ?? "#e6e6e6",
                 "resumable": session.resumable,
                 // How many options a menu Claude shows has, so the phone's Alt keys pick them only then.
-                "options": Terminal.menu(in: tab?.contents ?? "")?.options.count ?? 0,
+                "options": menu?.options.count ?? 0,
+                // Their labels in order, for the phone's tap buttons.
+                "choices": (menu?.options ?? [:]).sorted { $0.key < $1.key }.map(\.value),
             ]
         }
         let dirs = Array(Set(sessions.map(\.path).filter { !$0.isEmpty })).sorted()
@@ -2415,14 +2418,17 @@ enum Screenshots {
             "/dev/ttys001": TerminalTab(title: "Radar overlay", window: "weather-app — Radar overlay — claude — 160×48", contents: """
             ⏺ I'll fetch the tile manifest to size the cache.
 
-            ╭──────────────────────────────────────────────────────╮
-            │ Bash command                                         │
-            │   curl -s https://tiles.example.com/radar/manifest   │
-            │ Do you want to proceed?                              │
-            │ ❯ 1. Yes                                             │
-            │   2. Yes, and don't ask again for curl               │
-            │   3. No, and tell Claude what to do differently      │
-            ╰──────────────────────────────────────────────────────╯
+            ────────────────────────────────────────────────────────
+             Bash command
+
+               curl -s https://tiles.example.com/radar/manifest
+
+             Do you want to proceed?
+             ❯ 1. Yes
+               2. Yes, and don't ask again for curl
+               3. No, and tell Claude what to do differently
+
+             Esc to cancel
             """, background: rgb(40, 42, 54), foreground: rgb(248, 248, 242)),
             "/dev/ttys002": TerminalTab(title: "Rate limit fix", window: "api-server — Rate limit fix — claude — 160×48", contents: """
             ⏺ The limiter refills its bucket once a second, so a burst of
